@@ -16,11 +16,15 @@ type Scenario = {
   name: string; saved?: Locale[]; regenerate?: boolean;
   failures?: Partial<Record<Locale, Failure>>; transient?: boolean; nearDeadline?: boolean; compactGerman?: boolean;
   sourcesUnavailable?: boolean;
+  suggest?: "ok" | "db_error" | "unsafe";
   expectedError?: string; expectedRequests: number; expectedStaged: Locale[];
 };
 const remaining: Locale[] = ["es", "de", "it"];
 const resumed: Locale[] = ["pt", "fr"];
 const scenarios: Scenario[] = [
+  ...(["ok", "db_error", "unsafe"] as const).map(suggest => ({
+    name: `low calendar: ${suggest}`, suggest, expectedRequests: 6, expectedStaged: [...locales],
+  })),
   { name: "source outage stops a new article before provider usage", sourcesUnavailable: true, expectedError: "source_unavailable", expectedRequests: 0, expectedStaged: [] },
   { name: "regeneration still requires freshly read sources", regenerate: true, sourcesUnavailable: true, expectedError: "source_unavailable", expectedRequests: 0, expectedStaged: [] },
   { name: "source outage cannot block saved-original translations", saved: ["pt", "en", "fr", "es", "it"], sourcesUnavailable: true, expectedRequests: 1, expectedStaged: ["de"] },
@@ -52,9 +56,11 @@ for (const scenario of scenarios) {
     const staged: { language: Locale; payload: { content: string; reading_time: string; review_required: boolean } }[] = [];
     const calls = new Map<Locale, number>();
     let usage = 0, finished = 0, sourceReads = 0, sourceWrites = 0, failure: string | undefined;
+    let extensions = 0, refillWarnings = 0;
     let clock = Date.now();
     if (scenario.nearDeadline) context.mock.method(Date, "now", () => clock);
     context.mock.method(console, "warn", (event: string, diagnostic: Record<string, unknown>) => {
+      if (event === "academy_calendar_refill_failed") { refillWarnings++; return; }
       if (event === "academy_source_failure") {
         assert.equal(scenario.sourcesUnavailable, true);
         assert.equal(diagnostic.status, 403);
@@ -73,9 +79,17 @@ for (const scenario of scenarios) {
         return Response.json({ id: "run-test", lease_token: "lease-test", topic_id: "topic-test", post_id: null });
       }
       if (url.pathname.endsWith("/academy_claim_run")) {
-        assert.equal(body.manual, true);
+        assert.equal(body.manual, !scenario.suggest);
         assert.equal(body.retry_id, saved.length ? "run-test" : null);
-        return Response.json({ id: "run-test", lease_token: "lease-test", topic_id: "topic-test", post_id: saved.length ? "post-test" : null });
+        return Response.json({ id: "run-test", lease_token: "lease-test", topic_id: "topic-test", post_id: saved.length ? "post-test" : null, suggest_topics: !!scenario.suggest });
+      }
+      if (url.pathname.endsWith("/academy_extend_calendar")) {
+        extensions++;
+        assert.equal(body.token, "lease-test");
+        assert.equal(body.run_id, "run-test");
+        assert.deepEqual(body.ideas, ["Como demonstrar competências através de uma tarefa real"]);
+        assert.equal(staged[0].language, "pt");
+        return scenario.suggest === "db_error" ? Response.json({ message: "Failed" }, { status: 400 }) : Response.json(1);
       }
       if (url.pathname.endsWith("/academy_post_translations"))
         return Response.json(saved.map(locale => ({ locale, quality_passed: true, title: "Saved original", content: scenario.compactGerman ? `## One\n${sentences.pt.repeat(57)}\n## Two\n- Checklist\n## Three\nExamples.` : "Saved complete article", id: "private-row-id" })));
@@ -106,6 +120,7 @@ for (const scenario of scenarios) {
         assert.equal(properties.content.pattern, undefined, "word counts belong in server validation, not constrained decoding");
         assert.equal(properties.content.maxLength, 18000);
         const locale: Locale = properties.locale.enum[0];
+        assert.equal(!!properties.next_topics, !!scenario.suggest && locale === "pt");
         const count = (calls.get(locale) ?? 0) + 1;
         calls.set(locale, count);
         if (scenario.nearDeadline && locale === "it") clock += 140000;
@@ -124,7 +139,11 @@ for (const scenario of scenarios) {
         const content = issue === "short" ? "Too short" : `## One\n${sentences[locale].repeat(scenario.compactGerman ? 46 : 65)}\n## Two\n- Checklist\n## Three\nExamples.`;
         const message = {
           refusal: issue === "refused" ? "Provider refusal" : null,
-          content: issue === "empty" ? "" : issue === "invalid_json" ? '{"content":' : JSON.stringify({ locale, title: "Experience", excerpt: "Practical examples", content, seo_title: "Experience", seo_description: issue === "metadata" ? "a".repeat(201) : "Practical examples", review_required: false }),
+          content: issue === "empty" ? "" : issue === "invalid_json" ? '{"content":' : JSON.stringify({ locale,
+            ...(properties.next_topics ? { next_topics: [
+              ...(scenario.suggest === "unsafe" ? [] : ["Como demonstrar competências através de uma tarefa real"]),
+              "https://example.invalid/link", "<script>conteúdo não permitido</script>",
+            ] } : {}), title: "Experience", excerpt: "Practical examples", content, seo_title: "Experience", seo_description: issue === "metadata" ? "a".repeat(201) : "Practical examples", review_required: false }),
         };
         return Response.json({ choices: issue === "no_choices" ? [] : [{ finish_reason: issue === "length" ? "length" : issue === "filtered" ? "content_filter" : "stop", message }], usage: { prompt_tokens: 100, completion_tokens: issue === "empty" || issue === "no_choices" ? 0 : 200 } });
       }
@@ -137,7 +156,9 @@ for (const scenario of scenarios) {
       if (url.pathname.endsWith("/academy_fail_run")) { failure = body.error_code; return new Response(null, { status: 204 }); }
       throw new Error(`Unexpected fixture request: ${url.pathname}`);
     });
-    const result = await runAcademyAutomation(saved.length ? "run-test" : undefined, !saved.length, scenario.regenerate ? { sourceRunId: "original-run", requestId: "run-test" } : undefined);
+    const result = await runAcademyAutomation(saved.length ? "run-test" : undefined, !saved.length && !scenario.suggest, scenario.regenerate ? { sourceRunId: "original-run", requestId: "run-test" } : undefined);
+    assert.equal(extensions, scenario.suggest && scenario.suggest !== "unsafe" ? 1 : 0);
+    assert.equal(refillWarnings, ["unsafe","db_error"].includes(scenario.suggest ?? "") ? 1 : 0);
     assert.equal(result.success, !scenario.expectedError);
     assert.equal(failure, scenario.expectedError);
     assert.equal(finished, scenario.expectedError ? 0 : 1, "partial articles must never finish or publish");

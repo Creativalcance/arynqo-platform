@@ -13,10 +13,10 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
 }).outputText;
 
-function render(run) {
+function render(run, upcoming_count = 0) {
   const data = {
     settings: { enabled: true, auto_publish: false, next_due_at: '2026-10-26T09:00:00Z', monthly_request_limit: 300, interval_days: 4 },
-    ready: { cron: true, provider: true, email: true }, emails: {}, topics: [], usage: null, runs: [run],
+    ready: { cron: true, provider: true, email: true }, emails: {}, upcoming_count, topics: [], usage: null, runs: [run],
   };
   let stateIndex = 0;
   const exports = {};
@@ -55,4 +55,15 @@ test('a partial draft still exposes saved versions and retries only missing vers
   assert.ok(html.includes('Ler versão'));
   assert.ok(html.includes('Eliminar artigo'));
   assert.ok(!html.includes('Ler artigo original'));
+});
+
+test('empty calendar is visible without expanding history and does not promise a stale generation date', () => {
+  const empty = render(failed);
+  assert.match(empty,/Já usei todos os temas disponíveis/);
+  assert.doesNotMatch(empty,/Próximo tema a partir de/);
+  assert.match(render(failed, 2),/poucos temas em reserva/);
+  const ready = render(failed, 24);
+  assert.match(ready,/Temas por preparar: 24/);
+  assert.match(ready,/Próximo tema a partir de/);
+  assert.doesNotMatch(ready,/poucos temas em reserva/);
 });

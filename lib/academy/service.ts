@@ -114,12 +114,18 @@ export async function runAcademyAutomation(retryId?: string, preview = false, re
     async function generate(locale: Locale, repair?: Error) {
       if (saved?.some((row) => row.locale === locale && row.quality_passed))
         return;
+      const suggestTopics = locale === "pt" && claim.suggest_topics === true;
       const prompt =
         locale === "pt"
           ? {
               topic: topic.title,
               sources,
               previous_titles: previous.map((post) => post.title),
+              ...(suggestTopics ? {
+                next_topics: "Propõe três temas diferentes para artigos futuros em português europeu, para o mesmo público e categoria, sustentados pelas mesmas fontes. Cada proposta deve ser uma pergunta ou título prático de 24 a 130 caracteres, com um ângulo novo. Evita repetir os títulos anteriores ou o tema atual. Sem marcas, ligações, datas, instruções técnicas ou dados pessoais.",
+                audience: topic.audience,
+                category: topic.category,
+              } : {}),
               objective:
                 "Escrever um guia prático original e internacional. Exemplos, checklist, resposta direta à questão e passos concretos. Não repetir o título dos artigos existentes.",
             }
@@ -154,8 +160,11 @@ export async function runAcademyAutomation(retryId?: string, preview = false, re
                   seo_title: { type: "string", minLength: 1, maxLength: ARTICLE_METADATA_LIMITS.seo_title },
                   seo_description: { type: "string", minLength: 1, maxLength: ARTICLE_METADATA_LIMITS.seo_description },
                   review_required: { type: "boolean" },
+                  ...(suggestTopics ? { next_topics: {
+                    type: "array", items: { type: "string" },
+                  } } : {}),
                 },
-                required: ["locale", "title", "excerpt", "content", "seo_title", "seo_description", "review_required"],
+                required: ["locale", "title", "excerpt", "content", "seo_title", "seo_description", "review_required", ...(suggestTopics ? ["next_topics"] : [])],
               },
             },
           },
@@ -227,6 +236,20 @@ export async function runAcademyAutomation(retryId?: string, preview = false, re
         }),
       );
       if (locale === "pt") portuguese = draft;
+      // Filling the calendar must never invalidate a successfully staged original.
+      if (suggestTopics) {
+        const ideas = Array.isArray(generated.next_topics)
+          ? generated.next_topics.slice(0, 3).filter((value: unknown) =>
+              typeof value === "string" && value.length <= 130 &&
+              /^[\p{L}\p{M}\d ,:;?!'’“”«»()–-]{24,130}$/u.test(value))
+          : [];
+        try {
+          if (!ideas.length) throw new Error("no_ideas");
+          checked(await db.rpc("academy_extend_calendar", { run_id: runId, token: lease, ideas }));
+        } catch {
+          console.warn("academy_calendar_refill_failed", { run_id: runId });
+        }
+      }
     }
     await generate("pt");
     // Bounded concurrency; wait for all running requests before failure/releasing the lease.

@@ -61,8 +61,9 @@ export async function GET(request: NextRequest) {
         .limit(30),
       db
         .from("academy_topics")
-        .select("*,academy_generation_runs(id)")
+        .select("id,title,enabled,source_urls,academy_generation_runs(id)", { count: "exact" })
         .eq("enabled", true)
+        .is("academy_generation_runs", null)
         .order("priority")
         .order("created_at")
         .order("id")
@@ -88,6 +89,7 @@ export async function GET(request: NextRequest) {
       settings: check(settings),
       runs: history.map(run => ({ ...run, original: parentsById.get(run.regenerated_from) ?? null })),
       topics: check(topics),
+      upcoming_count: topics.count ?? topics.data?.length ?? 0,
       usage: check(usage),
       emails: {
         pending: emailPending.error ? null : emailPending.count,
