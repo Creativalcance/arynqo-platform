@@ -2,7 +2,7 @@
 
 ## Fluxo
 
-O calendário prevê um artigo de quatro em quatro dias às 09:00 UTC (`academy_automation_settings.interval_days`). A tarefa `/api/cron/generate-academy-post` consulta a base de dados de dez em dez minutos durante as horas das 09, 13, 17 e 22 UTC. Se a primeira verificação falhar, uma das seguintes pode recuperar a data em falta. A reserva é atómica: só avança um tema e a próxima data conta a partir do dia da recuperação. As verificações intermédias não consomem pedidos de IA. Se uma tentativa falhar, a repetição automática só pode começar a partir das 09:00 UTC do dia seguinte.
+O calendário prevê um artigo de quatro em quatro dias às 09:00 UTC (`academy_automation_settings.interval_days`). A tarefa `/api/cron/generate-academy-post` consulta a base de dados de dez em dez minutos durante as horas das 09, 13, 17 e 22 UTC. Se a primeira verificação falhar, uma das seguintes pode recuperar a data em falta. A reserva é atómica: só avança um tema e a próxima data conta a partir do dia da recuperação. As verificações intermédias não consomem pedidos de IA. Se a primeira tentativa automática falhar por causa da extensão do original português e ainda não houver rascunho, a próxima verificação pode repetir o pedido pelo menos cinco minutos após o início da primeira tentativa. Esta exceção aplica-se uma única vez por tema e não se aplica a pré-visualizações nem a regenerações. Nas outras falhas, a repetição automática só pode começar a partir das 09:00 UTC do dia seguinte.
 
 Um tema origina seis versões (pt, en, fr, es, de, it), com um slug comum e os prefixos de idioma existentes. O Português continua sem prefixo. O original, as versões, a utilização e a execução são guardados separadamente. Os artigos anteriores e o seu editor são preservados.
 
@@ -28,11 +28,11 @@ No projeto Vercel da ARYNQO, verificar:
 - `OPENAI_API_KEY` e `SUPABASE_SERVICE_ROLE_KEY`: exclusivamente servidor.
 - `NEXT_PUBLIC_SUPABASE_URL` e `NEXT_PUBLIC_SUPABASE_ANON_KEY`: configuração pública existente.
 - `CRON_SECRET`: segredo aleatório forte, só em Production. O Vercel envia `Authorization: Bearer <CRON_SECRET>`. Não colocar o valor em código, URLs, logs ou chat.
-- Aplicar as migrações da Academy por ordem, até `academy_calendar_recovery` inclusive, antes de publicar este código.
+- Aplicar as migrações da Academy por ordem, até `academy_original_retry` inclusive, antes de publicar este código.
 - Fazer novo deployment após alterar variáveis; variáveis alteradas não atualizam deployments anteriores.
 - Confirmar que a função Node suporta `maxDuration=300` no projeto/plano utilizado. A disponibilidade e os limites reais devem ser verificados em produção.
 
-No admin → Academy:
+No admin → Academy, o topo do painel mostra o estado da última geração e dá acesso ao artigo que aguarda aprovação. O painel atualiza-se quando o separador volta a estar visível e a cada minuto (15 segundos durante a geração). A atualização automática fica suspensa enquanto houver definições por guardar ou uma operação em curso.
 
 1. Gerar seis rascunhos para validação e aguardar o email de revisão.
 2. Abrir «Ler versão» no histórico, ou selecionar o artigo na lista e usar «Ler e rever versões». Confirmar o texto completo, fontes, idioma e metadados de cada versão. O link do email abre diretamente esta leitura para artigos multilingues.

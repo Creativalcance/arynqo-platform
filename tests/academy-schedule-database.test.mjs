@@ -84,6 +84,39 @@ test('a long-overdue migration resumes at the next daily check and does not crea
 });
 
 const recovery = new URL('../supabase/migrations/20261229220443_academy_calendar_recovery.sql', import.meta.url);
+const originalRetry = new URL('../supabase/migrations/20261229222837_academy_original_retry.sql', import.meta.url);
+
+test('one early retry of a rejected Portuguese original keeps the same slot and respects the quota', async () => {
+  const db = await fixture(300);
+  try {
+    for (const file of [migration, recovery, originalRetry]) await db.exec(await readFile(file, 'utf8'));
+    await db.exec('set role service_role; update academy_automation_settings set next_due_at=now()');
+    const claim = async () => (await db.query('select academy_claim_run() as claim')).rows[0].claim;
+    const due = async () => (await db.query('select next_due_at from academy_automation_settings')).rows[0].next_due_at;
+    const fail = run => db.query("select academy_fail_run($1,$2,'invalid_length_pt_585_3731')",[run.id,run.lease_token]);
+    const first = await claim();
+    const scheduled = await due();
+    await fail(first);
+    assert.equal((await claim()).reason,'retry_pending');
+    await db.exec("update academy_generation_runs set started_at=now()-interval '10 minutes',preview_only=true");
+    assert.equal((await claim()).reason,'retry_pending','manual previews do not get an early retry');
+    await db.exec("update academy_generation_runs set preview_only=false,error_code='provider_or_generation_failed'");
+    assert.equal((await claim()).reason,'retry_pending','unrelated failures wait for the usual backoff');
+    await db.exec("update academy_generation_runs set error_code='invalid_length_pt_585_3731'; update academy_automation_settings set monthly_request_limit=126");
+    assert.equal((await claim()).reason,'monthly_limit');
+    await db.exec('update academy_automation_settings set monthly_request_limit=300');
+    const retry = await claim();
+    assert.equal(retry.id,first.id);
+    assert.equal(retry.topic_id,first.topic_id);
+    assert.equal(retry.attempts,2);
+    assert.equal((await claim()).reason,'already_running');
+    await fail(retry);
+    await db.exec("update academy_generation_runs set started_at=now()-interval '10 minutes'");
+    assert.equal((await claim()).reason,'retry_pending','no third attempt on the same day');
+    assert.equal(+(await due()),+scheduled);
+    assert.equal((await db.query('select reserved_requests from academy_monthly_usage')).rows[0].reserved_requests,132);
+  } finally { await db.close(); }
+});
 
 test('empty calendar recovers one slot and replenishes it only from a leased original, with no extra AI reservations', async () => {
   const db = await fixture(300);
