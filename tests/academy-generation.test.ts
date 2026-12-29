@@ -11,11 +11,12 @@ const sentences: Record<Locale, string> = {
   de: "Beschreiben Sie die Erfahrung und Ihre Fähigkeiten mit Beispielen für Ihren Beruf.",
   it: "Descrivi le tue competenze per il lavoro e gli esempi della tua esperienza.",
 };
-type Failure = "length" | "empty" | "no_choices" | "invalid_json" | "short" | "metadata" | "refused" | "filtered" | "database";
+type Failure = "length" | "empty" | "no_choices" | "invalid_json" | "short" | "below_minimum" | "metadata" | "refused" | "filtered" | "database";
 type Scenario = {
   name: string; saved?: Locale[]; regenerate?: boolean;
   failures?: Partial<Record<Locale, Failure>>; transient?: boolean; nearDeadline?: boolean; compactGerman?: boolean;
   sourcesUnavailable?: boolean;
+  retryOriginal?: boolean;
   suggest?: "ok" | "db_error" | "unsafe";
   expectedError?: string; expectedRequests: number; expectedStaged: Locale[];
 };
@@ -31,6 +32,8 @@ const scenarios: Scenario[] = [
   { name: "complete", expectedRequests: 6, expectedStaged: [...locales] },
   { name: "regenerate", regenerate: true, expectedRequests: 6, expectedStaged: [...locales] },
   { name: "short original", failures: { pt: "short" }, expectedError: "invalid_length_pt_2_9", expectedRequests: 1, expectedStaged: [] },
+  { name: "585 words fail before translation even if the body exceeds the character target", failures: { pt: "below_minimum" }, expectedError: "invalid_length_pt_585_5264", expectedRequests: 1, expectedStaged: [] },
+  { name: "automatic retry asks for a more developed original and then translates it", retryOriginal: true, expectedRequests: 6, expectedStaged: [...locales] },
   { name: "invalid original metadata", failures: { pt: "metadata" }, expectedError: "invalid_metadata_seo_description", expectedRequests: 1, expectedStaged: [] },
   { name: "resume PT and EN", saved: ["pt", "en"], expectedRequests: 4, expectedStaged: ["fr", ...remaining] },
   { name: "resume PT and FR", saved: resumed, expectedRequests: 4, expectedStaged: ["en", ...remaining] },
@@ -79,9 +82,9 @@ for (const scenario of scenarios) {
         return Response.json({ id: "run-test", lease_token: "lease-test", topic_id: "topic-test", post_id: null });
       }
       if (url.pathname.endsWith("/academy_claim_run")) {
-        assert.equal(body.manual, !scenario.suggest);
+        assert.equal(body.manual, !scenario.suggest && !scenario.retryOriginal);
         assert.equal(body.retry_id, saved.length ? "run-test" : null);
-        return Response.json({ id: "run-test", lease_token: "lease-test", topic_id: "topic-test", post_id: saved.length ? "post-test" : null, suggest_topics: !!scenario.suggest });
+        return Response.json({ id: "run-test", attempts: scenario.retryOriginal ? 2 : 1, lease_token: "lease-test", topic_id: "topic-test", post_id: saved.length ? "post-test" : null, suggest_topics: !!scenario.suggest });
       }
       if (url.pathname.endsWith("/academy_extend_calendar")) {
         extensions++;
@@ -126,6 +129,9 @@ for (const scenario of scenarios) {
         if (scenario.nearDeadline && locale === "it") clock += 140000;
         assert.ok(!saved.includes(locale), "saved versions must not be regenerated");
         const prompt = JSON.parse(body.messages[1].content);
+        assert.equal(properties.content.minLength, locale === "pt" ? 4300 : 1);
+        if (scenario.retryOriginal && locale === "pt") assert.match(prompt.correction, /exemplo desenvolvido/);
+        if (count === 1 && locale !== "pt") assert.equal(prompt.correction, undefined);
         if (saved.length) {
           assert.equal(prompt.original.title, "Saved original");
           assert.equal(prompt.original.id, undefined, "database row metadata is not provider input");
@@ -136,7 +142,8 @@ for (const scenario of scenarios) {
           assert.ok(remaining.every(language => calls.has(language)), "give every missing language a first attempt before repairs");
         }
         const issue = count > 1 && scenario.transient ? undefined : scenario.failures?.[locale];
-        const content = issue === "short" ? "Too short" : `## One\n${sentences[locale].repeat(scenario.compactGerman ? 46 : 65)}\n## Two\n- Checklist\n## Three\nExamples.`;
+        const content = issue === "below_minimum" ? Array(585).fill("trabalho").join(" ") :
+          issue === "short" ? "Too short" : `## One\n${sentences[locale].repeat(scenario.compactGerman ? 46 : 65)}\n## Two\n- Checklist\n## Three\nExamples.`;
         const message = {
           refusal: issue === "refused" ? "Provider refusal" : null,
           content: issue === "empty" ? "" : issue === "invalid_json" ? '{"content":' : JSON.stringify({ locale,
@@ -156,7 +163,7 @@ for (const scenario of scenarios) {
       if (url.pathname.endsWith("/academy_fail_run")) { failure = body.error_code; return new Response(null, { status: 204 }); }
       throw new Error(`Unexpected fixture request: ${url.pathname}`);
     });
-    const result = await runAcademyAutomation(saved.length ? "run-test" : undefined, !saved.length && !scenario.suggest, scenario.regenerate ? { sourceRunId: "original-run", requestId: "run-test" } : undefined);
+    const result = await runAcademyAutomation(saved.length ? "run-test" : undefined, !saved.length && !scenario.suggest && !scenario.retryOriginal, scenario.regenerate ? { sourceRunId: "original-run", requestId: "run-test" } : undefined);
     assert.equal(extensions, scenario.suggest && scenario.suggest !== "unsafe" ? 1 : 0);
     assert.equal(refillWarnings, ["unsafe","db_error"].includes(scenario.suggest ?? "") ? 1 : 0);
     assert.equal(result.success, !scenario.expectedError);
