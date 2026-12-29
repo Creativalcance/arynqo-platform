@@ -67,3 +67,19 @@ test('empty calendar is visible without expanding history and does not promise a
   assert.match(ready,/Próximo tema a partir de/);
   assert.doesNotMatch(ready,/poucos temas em reserva/);
 });
+
+test('the first panel shows progress, exposes review before settings and removes the shortcut after publication', () => {
+  const article = {
+    ...failed, id: 'new-run', post_id: 'new-post', regenerated_from: null, original: null, error_code: null,
+    academy_posts: { title: 'Como escrever uma carta', academy_post_translations: [
+      { locale: 'pt', quality_passed: true }, { locale: 'fr', quality_passed: false },
+    ] },
+  };
+  const top = status => render({ ...article, status }, 23).split('Temas por preparar')[0];
+  assert.match(top('running'), /Versões prontas: 1\/6/);
+  assert.doesNotMatch(top('running'), /Ir para a aprovação/);
+  assert.match(top('review'), /Aguarda aprovação.*Como escrever uma carta.*Ler e rever versões.*href="#academy-run-new-run"/);
+  assert.match(top('published'), /Última geração · Publicado/);
+  assert.doesNotMatch(top('published'), /Aguarda aprovação|Ir para a aprovação/);
+  assert.match(top('failed'), /Ver o que falhou/);
+});

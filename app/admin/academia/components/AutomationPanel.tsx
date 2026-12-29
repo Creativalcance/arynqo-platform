@@ -17,6 +17,7 @@ type Run = {
   attempts: number;
   lease_until: string | null;
   created_at: string;
+  completed_at: string | null;
   error_code: string | null;
   input_tokens: number;
   output_tokens: number;
@@ -45,6 +46,19 @@ type Data = {
   ready: { cron: boolean; provider: boolean; email: boolean };
   emails: { pending: number | null; sent: number | null; attention: number | null };
 };
+
+function postListChanged(previous: Run[], current: Run[]) {
+  const statuses = new Map(previous.filter(run => run.post_id).map(run => [run.post_id, run.status]));
+  const posts = current.filter(run => run.post_id);
+  return statuses.size !== posts.length || posts.some(run => statuses.get(run.post_id) !== run.status);
+}
+
+async function fetchPanel(): Promise<Data> {
+  const response = await authenticatedFetch("/api/admin/academy-automation");
+  if (!response.ok) throw new Error("academy_panel_unavailable");
+  return response.json();
+}
+
 export default function AutomationPanel({
   onChanged,
   onReview,
@@ -77,27 +91,26 @@ export default function AutomationPanel({
       "https://europass.europa.eu/en/create-europass-cv",
     );
   const [reviewed, setReviewed] = useState<Record<string, boolean>>({});
-  const load = useCallback(async () => {
-    const response = await authenticatedFetch("/api/admin/academy-automation");
-    const json = await response.json();
-    if (!response.ok) throw new Error(c("error"));
+  const updatePanel = useCallback((json: Data) => {
     setData(json);
     setEnabled(json.settings.enabled);
     setCap(json.settings.monthly_request_limit);
+    setMessage(current => current === c("refreshError") ? "" : current);
   }, [c]);
+  const load = useCallback(async () => {
+    try {
+      updatePanel(await fetchPanel());
+    } catch {
+      throw new Error(c("error"));
+    }
+  }, [c, updatePanel]);
   useEffect(() => {
     let active = true;
-    authenticatedFetch("/api/admin/academy-automation")
-      .then(async (response) => {
-        if (!response.ok) throw new Error(c("error"));
-        return response.json();
-      })
+    fetchPanel()
       .then((json) => {
         if (active) {
-          setData(json);
+          updatePanel(json);
           setReviewed({});
-          setEnabled(json.settings.enabled);
-          setCap(json.settings.monthly_request_limit);
         }
       })
       .catch(() => {
@@ -106,7 +119,36 @@ export default function AutomationPanel({
     return () => {
       active = false;
     };
-  }, [c, revision]);
+  }, [c, revision, updatePanel]);
+  // The cron runs outside this page. Refresh visible tabs, without overwriting
+  // unsaved settings or racing a manual generation, save or deletion.
+  useEffect(() => {
+    if (!data || busy || settingsDirty) return;
+    let active = true;
+    let refreshing = false;
+    const generating = data.runs.some(run => run.status === "running");
+    const refresh = async () => {
+      if (document.hidden || refreshing || actionInFlight.current) return;
+      refreshing = true;
+      try {
+        const next = await fetchPanel();
+        if (!active || actionInFlight.current) return;
+        updatePanel(next);
+        if (postListChanged(data.runs, next.runs)) await onChanged();
+      } catch {
+        if (active) setMessage(c("refreshError"));
+      } finally {
+        refreshing = false;
+      }
+    };
+    const timer = window.setInterval(refresh, generating ? 15000 : 60000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [busy, c, data, onChanged, settingsDirty, revision, updatePanel]);
   async function action(body: Record<string, unknown>) {
     if (actionInFlight.current) return;
     if (settingsDirty && (body.action === "preview" || body.action === "retry")) {
@@ -169,12 +211,43 @@ export default function AutomationPanel({
     );
 
   const upcoming = data.upcoming_count ?? data.topics.length;
+  const latest = data.runs[0];
+  const pending = data.runs.find(run => run.status === "review" && run.post_id);
+  const pendingId = pending?.post_id;
   return (
     <section
       id="academy-automation"
       className="my-8 min-w-0 rounded-3xl border border-slate-200 bg-white p-5 sm:p-8"
     >
       <h2 className="text-2xl font-bold">{c("title")}</h2>
+      {latest && (
+        <div aria-live="polite" className="mt-4 rounded-2xl bg-slate-50 p-4">
+          <p className="text-sm font-medium text-slate-700">
+            {c("latestRun")} · {c(latest.status === "review" ? "reviewState" : latest.status as AcademyCopyKey)}
+            {" · "}{new Date(latest.completed_at ?? latest.created_at).toLocaleString(locale, {
+              dateStyle: "short", timeStyle: "short",
+            })}
+          </p>
+          <p className="mt-1 break-words font-semibold">
+            {latest.academy_posts?.title || latest.academy_topics.title}
+          </p>
+          {latest.status === "running" && (
+            <p className="mt-1 text-sm">{c("versionsReady")}: {latest.academy_posts?.academy_post_translations.filter(v => v.quality_passed).length ?? 0}/{locales.length}</p>
+          )}
+          {latest.status === "failed" && (
+            <a className="mt-2 inline-block text-sm font-semibold text-blue-700 underline" href={`#academy-run-${latest.id}`}>{c("seeFailure")}</a>
+          )}
+          {pending && pendingId && (
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              {pending !== latest && <p className="w-full break-words text-sm">{c("reviewState")}: {pending.academy_posts?.title || pending.academy_topics.title}</p>}
+              <button type="button" className={button} disabled={busy} onClick={() => onReview(pendingId)}>
+                {c("readVersions")}
+              </button>
+              <a className="text-sm font-semibold text-blue-700 underline" href={`#academy-run-${pending.id}`}>{c("seeApproval")}</a>
+            </div>
+          )}
+        </div>
+      )}
       <p className="mt-3 max-w-4xl text-sm leading-6 text-slate-600">
         {c("intro").replaceAll("{days}", String(data.settings.interval_days))}
       </p>
@@ -340,7 +413,7 @@ export default function AutomationPanel({
       {!data.runs.length && <p className="mt-3 text-sm">{c("empty")}</p>}
       <div className="mt-4 space-y-4">
         {data.runs.map((run) => (
-          <details key={run.id} open={run.status === "review" || run.status === "failed"} className="min-w-0 rounded-2xl border p-4">
+          <details id={`academy-run-${run.id}`} key={run.id} open={run.status === "review" || run.status === "failed"} className="min-w-0 scroll-mt-24 rounded-2xl border p-4">
             <summary className="cursor-pointer break-words font-semibold">
               {run.academy_topics.title} · {run.regenerated_from ? `${c("newVersionAttempt")} · ` : ""}
               {c(
