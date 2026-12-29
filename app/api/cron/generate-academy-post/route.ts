@@ -17,8 +17,13 @@ export async function GET(request: NextRequest) {
     );
   try {
     const result = await runAcademyAutomation();
-    scheduleAcademyEmails();
-    return NextResponse.json(result, { status: result.success ? 200 : 502 });
+    if (!result.skipped) scheduleAcademyEmails();
+    const empty = result.reason === "calendar_empty";
+    if (empty) console.error("academy_calendar_empty");
+    return NextResponse.json(empty ? { ...result, success: false } : result, {
+      status: empty ? 503 : result.success ? 200 : 502,
+      headers: { "Cache-Control": "private, no-store" },
+    });
   } catch {
     return NextResponse.json(
       { error: "Não foi possível executar a automação da Academy." },

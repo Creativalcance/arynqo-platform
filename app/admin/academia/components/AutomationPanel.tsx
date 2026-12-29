@@ -37,6 +37,7 @@ type Data = {
     interval_days: number;
   };
   runs: Run[];
+  upcoming_count: number;
   topics: (CalendarTopic & {
     source_urls: string[];
   })[];
@@ -167,6 +168,7 @@ export default function AutomationPanel({
       </section>
     );
 
+  const upcoming = data.upcoming_count ?? data.topics.length;
   return (
     <section
       id="academy-automation"
@@ -212,13 +214,14 @@ export default function AutomationPanel({
           />
         </label>
         <div className="text-sm">
-          <p>
+          <p>{c("availableTopics")}: {upcoming}</p>
+          {upcoming > 0 && data.settings.enabled && <p>
             {c("next")}:{" "}
             {new Date(data.settings.next_due_at).toLocaleString(locale, {
               timeZone: "UTC",
             })}{" "}
             UTC
-          </p>
+          </p>}
           <p>
             {c("usage")}: {data.usage?.reserved_requests || 0} /{" "}
             {data.settings.monthly_request_limit}
@@ -226,6 +229,11 @@ export default function AutomationPanel({
           <p>{c("remaining")}: {Math.max(0, data.settings.monthly_request_limit - (data.usage?.reserved_requests || 0))}</p>
         </div>
       </div>
+      {upcoming <= 3 && (
+        <p role="status" className="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+          {c(upcoming === 0 ? "calendarEmpty" : "calendarLow")}
+        </p>
+      )}
       <p className="mt-3 text-xs text-slate-600">{c("budget")}</p>
       {settingsDirty && <p role="status" className="mt-3 text-sm text-amber-800">{c("unsavedSettings")}</p>}
       {!validCap && <p role="alert" className="mt-3 text-sm text-red-700">{c("invalidCap")}</p>}
@@ -265,12 +273,12 @@ export default function AutomationPanel({
       <p role="status" aria-live="polite" className="mt-4 break-words text-sm">
         {busy ? "…" : message}
       </p>
-      <details className="mt-6">
+      <details className="mt-6" open={upcoming <= 3}>
         <summary className="cursor-pointer font-semibold">
           {c("calendar")}
         </summary>
-        <p className="mt-3 text-xs text-slate-600">{c("calendarDates")}</p>
-        <TopicCalendar topics={data.topics} nextDueAt={data.settings.next_due_at} intervalDays={data.settings.interval_days} locale={locale} />
+        {upcoming > 0 && data.settings.enabled && <p className="mt-3 text-xs text-slate-600">{c("calendarDates")}</p>}
+        <TopicCalendar topics={data.topics} nextDueAt={data.settings.enabled ? data.settings.next_due_at : undefined} intervalDays={data.settings.interval_days} locale={locale} />
         <div className="grid gap-3 md:grid-cols-2">
           <label>
             {c("titleField")}

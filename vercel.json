@@ -6,7 +6,7 @@
     },
     {
       "path": "/api/cron/generate-academy-post",
-      "schedule": "0 9 * * *"
+      "schedule": "*/10 9,13,17,22 * * *"
     },
     {
       "path": "/api/cron/platform-events",

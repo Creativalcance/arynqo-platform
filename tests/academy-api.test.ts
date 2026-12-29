@@ -87,6 +87,42 @@ test("cron fails closed without secret and denies the wrong token without genera
   delete process.env.CRON_SECRET;
 });
 
+test("the cron distinguishes an exhausted calendar from a normal skip without calling the provider", async context => {
+  const env = {
+    NEXT_PUBLIC_SUPABASE_URL: "https://automation.test.invalid",
+    SUPABASE_SERVICE_ROLE_KEY: "test-service-key",
+    OPENAI_API_KEY: "test-provider-key",
+    CRON_SECRET: "test-cron-secret",
+  };
+  const original = Object.keys(env).map(key => [key, process.env[key]] as const);
+  context.after(() => {
+    for (const [key, value] of original) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, env);
+  let reason = "calendar_empty";
+  const calls: string[] = [];
+  const log = context.mock.method(console, "error", () => {});
+  context.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+    calls.push(new URL(String(input)).pathname);
+    return Response.json({ reason });
+  });
+  const check = () => cron(new NextRequest("https://test.invalid/api/cron/generate-academy-post", {
+    headers: { authorization: `Bearer ${env.CRON_SECRET}` },
+  }));
+  const empty = await check();
+  assert.equal(empty.status, 503);
+  assert.deepEqual(await empty.json(), { success: false, skipped: true, reason });
+  reason = "not_due";
+  const normal = await check();
+  assert.equal(normal.status, 200);
+  assert.deepEqual(await normal.json(), { success: true, skipped: true, reason });
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [["academy_calendar_empty"]]);
+  assert.deepEqual(calls, Array(2).fill("/rest/v1/rpc/academy_claim_run"));
+});
+
 
 test("administrator can pause the schedule through the supported quota operation",async context=>{
  process.env.NEXT_PUBLIC_SUPABASE_URL='https://auth.test.invalid';process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY='test-key';process.env.SUPABASE_SERVICE_ROLE_KEY='test-service-key';
@@ -200,7 +236,12 @@ test("failed regeneration history links its original even outside the latest 30 
       return Response.json([{ id: "failed-run", post_id: null, status: "failed", error_code: "source_unavailable", regenerated_from: parentId }]);
     }
     if (url.pathname.endsWith("/academy_automation_settings")) return Response.json({ enabled: true });
-    if (url.pathname.endsWith("/academy_topics")) { assert.equal(url.searchParams.get("enabled"), "eq.true"); assert.equal(url.searchParams.get("order"), "priority.asc,created_at.asc,id.asc"); return Response.json([]); }
+    if (url.pathname.endsWith("/academy_topics")) {
+      assert.equal(url.searchParams.get("enabled"), "eq.true");
+      assert.equal(url.searchParams.get("academy_generation_runs"), "is.null", "exclude processed topics before pagination");
+      assert.equal(url.searchParams.get("order"), "priority.asc,created_at.asc,id.asc");
+      return Response.json([{ id: "unused", title: "Next topic", academy_generation_runs: [] }], { headers: { "content-range": "0-0/101" } });
+    }
     if (url.pathname.endsWith("/academy_monthly_usage")) return Response.json([]);
     if (url.pathname.endsWith("/academy_email_deliveries")) return new Response(null, { headers: { "content-range": "*/0" } });
     throw new Error(`Unexpected request: ${url.pathname}`);
@@ -210,7 +251,8 @@ test("failed regeneration history links its original even outside the latest 30 
   }));
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "private, no-store");
-  const { runs } = await response.json();
+  const { runs, upcoming_count } = await response.json();
+  assert.equal(upcoming_count, 101);
   assert.equal(parentReads, 1);
   assert.equal(runs[0].error_code, "source_unavailable", "preserve the historical failure");
   assert.equal(runs[0].post_id, null, "do not present the original as the regenerated draft");

@@ -2,11 +2,15 @@
 
 ## Fluxo
 
-O cron existente `/api/cron/generate-academy-post` passa a consultar diariamente, às 09:00 UTC, o calendário persistente. Os temas têm intervalos de quatro dias, definidos por `academy_automation_settings.interval_days`. A verificação diária não cria artigos entre essas datas; evita-se o cron `*/4` no dia do mês, que encurta o intervalo nas mudanças de mês. O horário real depende do agendador Vercel e da duração da geração; não é uma garantia de publicação ao segundo. Não há recuperação em massa de temas atrasados.
+O calendário prevê um artigo de quatro em quatro dias às 09:00 UTC (`academy_automation_settings.interval_days`). A tarefa `/api/cron/generate-academy-post` consulta a base de dados de dez em dez minutos durante as horas das 09, 13, 17 e 22 UTC. Se a primeira verificação falhar, uma das seguintes pode recuperar a data em falta. A reserva é atómica: só avança um tema e a próxima data conta a partir do dia da recuperação. As verificações intermédias não consomem pedidos de IA. Se uma tentativa falhar, a repetição automática só pode começar a partir das 09:00 UTC do dia seguinte.
 
 Um tema origina seis versões (pt, en, fr, es, de, it), com um slug comum e os prefixos de idioma existentes. O Português continua sem prefixo. O original, as versões, a utilização e a execução são guardados separadamente. Os artigos anteriores e o seu editor são preservados.
 
-A automação começa **pausada**. O calendário inicial contém 24 temas que não são reutilizados. O admin pode acrescentar temas e fontes. Quando não houver temas, a geração para com `calendar_empty`.
+A automação começa **pausada**. A migração `academy_calendar_recovery` acrescenta 24 temas aos 24 iniciais. Os temas introduzidos pelo administrador têm prioridade. Cada tema só é usado uma vez.
+
+Quando restam menos de 12 temas, o mesmo pedido que gera o original português pede também três sugestões. Depois de validar e guardar o original, o servidor aceita até dois títulos novos, sem ultrapassar os 12 em espera. Cada título herda as fontes, a categoria e o público do tema de origem. Uma falha ao guardar sugestões não impede a tradução. As pré-visualizações e as regenerações não acrescentam temas.
+
+O painel avisa quando restam três temas ou menos. Se chegar a data de geração sem temas disponíveis, o cron devolve HTTP 503 e regista `academy_calendar_empty`. O administrador pode acrescentar um tema com fontes no calendário e aguardar a próxima verificação.
 
 1. Reivindicar uma execução numa transação, com lease de dez minutos e exclusão de concorrência.
 2. Reservar seis pedidos no limite mensal, também em tentativas que falhem. Não reembolsar reservas após timeout, porque não é possível saber se o fornecedor processou o pedido.
@@ -24,7 +28,7 @@ No projeto Vercel da ARYNQO, verificar:
 - `OPENAI_API_KEY` e `SUPABASE_SERVICE_ROLE_KEY`: exclusivamente servidor.
 - `NEXT_PUBLIC_SUPABASE_URL` e `NEXT_PUBLIC_SUPABASE_ANON_KEY`: configuração pública existente.
 - `CRON_SECRET`: segredo aleatório forte, só em Production. O Vercel envia `Authorization: Bearer <CRON_SECRET>`. Não colocar o valor em código, URLs, logs ou chat.
-- Aplicar as migrações `academy_multilingual_automation`, `academy_api_limit_operation`, `academy_approval_email_outbox` e `academy_four_day_schedule` antes de publicar este código.
+- Aplicar as migrações da Academy por ordem, até `academy_calendar_recovery` inclusive, antes de publicar este código.
 - Fazer novo deployment após alterar variáveis; variáveis alteradas não atualizam deployments anteriores.
 - Confirmar que a função Node suporta `maxDuration=300` no projeto/plano utilizado. A disponibilidade e os limites reais devem ser verificados em produção.
 
