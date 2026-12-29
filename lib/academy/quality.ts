@@ -17,7 +17,7 @@ export const ARTICLE_CONTENT_SCHEMA = {
   type: "string",
   minLength: 1,
   maxLength: ARTICLE_CONTENT_LIMITS.maxCharacters,
-  description: "Artigo completo com 800–1100 palavras, pelo menos cinco secções ## e uma lista. Não resumir.",
+  description: "Artigo completo de 800 a 1100 palavras em português europeu. Introdução, seis secções ## desenvolvidas com exemplos práticos e lista de verificação.",
 } as const;
 export function articleLength(content: string) {
   const text = content.trim();
